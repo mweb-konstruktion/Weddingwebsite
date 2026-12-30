@@ -1,7 +1,12 @@
 from adminsortable2.admin import SortableAdminMixin
 from django import forms
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
+from django.db.models import Count
+from django.http import HttpResponse
 from django.shortcuts import redirect
+from django.urls import path
+from django.utils import timezone
 from django.utils.html import format_html
 
 from .models import (
@@ -162,19 +167,187 @@ class ContactPersonAdmin(SortableAdminMixin, ThumbnailAdminMixin, admin.ModelAdm
     )
 
 
+def _meal_admin_choices():
+    """Menü-Optionen aus dem RSVP-Formular (Erwachsene + Kinder, ohne Duplikate)."""
+    from .forms import RSVPForm
+
+    seen, choices = set(), [('', '–')]
+    for value, label in RSVPForm.MEAL_CHOICES + RSVPForm.CHILD_MEAL_CHOICES:
+        if value and value not in seen:
+            seen.add(value)
+            choices.append((value, label))
+    return choices
+
+
+class RSVPGuestAdminForm(forms.ModelForm):
+    """Menü als Dropdown statt Freitext, damit die Zählung im Dashboard stimmt."""
+
+    meal = forms.ChoiceField(label='Menüwahl', required=False)
+
+    class Meta:
+        model = RSVPGuest
+        fields = ('name', 'is_child', 'age', 'meal', 'allergies')
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        choices = _meal_admin_choices()
+        # Einen bereits gespeicherten, unbekannten Wert nicht stillschweigend verlieren
+        current = self.instance.meal if self.instance and self.instance.pk else ''
+        if current and current not in dict(choices):
+            choices.append((current, current))
+        self.fields['meal'].choices = choices
+
+
 class RSVPGuestInline(admin.TabularInline):
     model = RSVPGuest
+    form = RSVPGuestAdminForm
     extra = 0
-    can_delete = False
     fields = ('name', 'is_child', 'age', 'meal', 'allergies')
-    readonly_fields = ('name', 'is_child', 'age', 'meal', 'allergies')
 
-    def has_add_permission(self, request, obj=None):
-        return False
+
+def rsvp_stats():
+    """Kennzahlen für das Anmeldungs-Dashboard (nur lesend)."""
+    guests = RSVPGuest.objects.all()
+
+    def meal_counts(qs):
+        rows = qs.values('meal').annotate(n=Count('id')).order_by('-n', 'meal')
+        return [{'meal': r['meal'] or '(keine Angabe)', 'count': r['n']} for r in rows]
+
+    adults = guests.filter(is_child=False)
+    children = guests.filter(is_child=True)
+
+    # Gesamt-Menüzählung über Erwachsene + Kinder
+    totals = {}
+    for row in guests.values('meal').annotate(n=Count('id')):
+        totals[row['meal'] or '(keine Angabe)'] = row['n']
+    adult_map = {r['meal']: r['count'] for r in meal_counts(adults)}
+    child_map = {r['meal']: r['count'] for r in meal_counts(children)}
+    meals = [
+        {
+            'meal': meal,
+            'adults': adult_map.get(meal, 0),
+            'children': child_map.get(meal, 0),
+            'total': total,
+        }
+        for meal, total in sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))
+    ]
+
+    return {
+        'submissions': RSVPSubmission.objects.count(),
+        'persons': guests.count(),
+        'adults': adults.count(),
+        'children': children.count(),
+        'allergies': guests.exclude(allergies='').count(),
+        'meals': meals,
+    }
+
+
+def build_rsvp_workbook():
+    """Erstellt die Excel-Datei mit Personenliste, Anmeldungen und Übersicht."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    header_font = Font(bold=True, color='FFFFFF')
+    header_fill = PatternFill('solid', fgColor='4A5D4F')
+
+    def write_sheet(ws, headers, rows, widths):
+        ws.append(headers)
+        for cell in ws[1]:
+            cell.font = header_font
+            cell.fill = header_fill
+            cell.alignment = Alignment(vertical='center')
+        for row in rows:
+            ws.append(row)
+        for i, width in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(i)].width = width
+        ws.freeze_panes = 'A2'
+        if rows:
+            ws.auto_filter.ref = ws.dimensions
+
+    def local(dt):
+        # Excel kennt keine Zeitzonen → lokale Zeit ohne tzinfo
+        return timezone.localtime(dt).replace(tzinfo=None) if dt else None
+
+    wb = Workbook()
+
+    # ---- Blatt 1: Personenliste (eine Zeile pro Person) ----
+    ws = wb.active
+    ws.title = 'Personenliste'
+    guests = (
+        RSVPGuest.objects.select_related('submission')
+        .order_by('submission__name', 'submission_id', 'is_child', 'id')
+    )
+    person_rows = [
+        [
+            idx,
+            g.name,
+            'Kind' if g.is_child else 'Erwachsen',
+            g.age,
+            g.meal,
+            g.allergies,
+            g.submission.name,
+            g.submission.email,
+            local(g.submission.submitted_at),
+        ]
+        for idx, g in enumerate(guests, start=1)
+    ]
+    write_sheet(
+        ws,
+        ['Nr.', 'Name', 'Typ', 'Alter', 'Menü', 'Allergien / Unverträglichkeiten',
+         'Angemeldet von', 'E-Mail', 'Eingegangen am'],
+        person_rows,
+        [6, 28, 12, 10, 16, 36, 28, 32, 18],
+    )
+    for cell in ws['I'][1:]:
+        cell.number_format = 'DD.MM.YYYY HH:MM'
+
+    # ---- Blatt 2: Anmeldungen (eine Zeile pro Anmeldung) ----
+    ws = wb.create_sheet('Anmeldungen')
+    submissions = RSVPSubmission.objects.order_by('submitted_at')
+    write_sheet(
+        ws,
+        ['Anmeldende Person', 'E-Mail', 'Erwachsene', 'Kinder', 'Personen gesamt',
+         'Nachricht', 'Eingegangen am'],
+        [
+            [s.name, s.email, s.no_of_guests, s.no_of_children,
+             s.no_of_guests + s.no_of_children, s.message, local(s.submitted_at)]
+            for s in submissions
+        ],
+        [28, 32, 12, 10, 16, 50, 18],
+    )
+    for cell in ws['G'][1:]:
+        cell.number_format = 'DD.MM.YYYY HH:MM'
+
+    # ---- Blatt 3: Übersicht ----
+    ws = wb.create_sheet('Übersicht')
+    stats = rsvp_stats()
+    summary = [
+        ['Anmeldungen', stats['submissions']],
+        ['Personen gesamt', stats['persons']],
+        ['Erwachsene', stats['adults']],
+        ['Kinder', stats['children']],
+        ['Personen mit Allergien', stats['allergies']],
+    ]
+    write_sheet(ws, ['Kennzahl', 'Anzahl'], summary, [28, 14])
+    ws.append([])
+    start = ws.max_row + 1
+    ws.append(['Menü', 'Erwachsene', 'Kinder', 'Gesamt'])
+    for cell in ws[start]:
+        cell.font = header_font
+        cell.fill = header_fill
+    for m in stats['meals']:
+        ws.append([m['meal'], m['adults'], m['children'], m['total']])
+    ws.column_dimensions['C'].width = 10
+    ws.column_dimensions['D'].width = 10
+    ws.auto_filter.ref = None
+
+    return wb
 
 
 @admin.register(RSVPSubmission)
 class RSVPSubmissionAdmin(admin.ModelAdmin):
+    change_list_template = 'admin/sitecontent/rsvpsubmission/change_list.html'
     list_display = ('name', 'email', 'no_of_guests', 'no_of_children', 'submitted_at')
     list_filter = ('submitted_at',)
     search_fields = ('name', 'email')
@@ -183,3 +356,41 @@ class RSVPSubmissionAdmin(admin.ModelAdmin):
 
     def has_add_permission(self, request):
         return False
+
+    def save_related(self, request, form, formsets, change):
+        """Hält 'Anzahl Gäste/Kinder' nach dem Bearbeiten der Gäste synchron."""
+        super().save_related(request, form, formsets, change)
+        obj = form.instance
+        adults = obj.guests.filter(is_child=False).count()
+        children = obj.guests.filter(is_child=True).count()
+        if (obj.no_of_guests, obj.no_of_children) != (adults, children):
+            obj.no_of_guests = adults
+            obj.no_of_children = children
+            obj.save(update_fields=['no_of_guests', 'no_of_children'])
+
+    def get_urls(self):
+        custom = [
+            path(
+                'export/',
+                self.admin_site.admin_view(self.export_excel),
+                name='sitecontent_rsvpsubmission_export',
+            ),
+        ]
+        return custom + super().get_urls()
+
+    def changelist_view(self, request, extra_context=None):
+        extra_context = extra_context or {}
+        extra_context['rsvp_stats'] = rsvp_stats()
+        return super().changelist_view(request, extra_context)
+
+    def export_excel(self, request):
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        wb = build_rsvp_workbook()
+        response = HttpResponse(
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        )
+        filename = f"anmeldungen_{timezone.localdate():%Y-%m-%d}.xlsx"
+        response['Content-Disposition'] = f'attachment; filename="{filename}"'
+        wb.save(response)
+        return response

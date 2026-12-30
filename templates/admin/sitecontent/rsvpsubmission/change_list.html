@@ -1,0 +1,152 @@
+{% extends "admin/change_list.html" %}
+{% comment %}
+  Anmeldungs-Übersicht mit Dashboard (Kennzahlen + Menüs) und Excel-Export.
+  Die Zahlen kommen aus rsvp_stats() in sitecontent/admin.py.
+  Farben angelehnt an die Website (static/css/style.css): Gold #AD8A45, Charcoal #35332B.
+{% endcomment %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <style>
+    .rsvp-dash { margin-bottom: 1.5rem; }
+    .rsvp-stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1rem;
+    }
+    .rsvp-stat, .rsvp-card {
+      background: #fff;
+      border: 1px solid #e6e2d6;
+      border-radius: 8px;
+    }
+    .rsvp-stat {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      padding: 1rem 1.25rem;
+    }
+    .rsvp-stat-icon {
+      flex: 0 0 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: #f6f1e4;
+      color: #ad8a45;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.05rem;
+    }
+    .rsvp-stat-value {
+      font-size: 1.6rem;
+      font-weight: 600;
+      line-height: 1.1;
+      color: #35332b;
+    }
+    .rsvp-stat-label {
+      font-size: .78rem;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      color: #8a8574;
+    }
+    .rsvp-dash { width: 100%; min-width: 0; }
+    .rsvp-card { max-width: 560px; width: 100%; box-sizing: border-box; overflow: hidden; }
+    .rsvp-table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .rsvp-card-title {
+      padding: .85rem 1.25rem;
+      border-bottom: 1px solid #e6e2d6;
+      font-weight: 600;
+      color: #35332b;
+      margin: 0;
+      font-size: .95rem;
+    }
+    .rsvp-card-title i { color: #ad8a45; margin-right: .5rem; }
+    .rsvp-table { width: 100%; margin: 0; border-collapse: collapse; }
+    .rsvp-table th, .rsvp-table td { padding: .55rem 1.25rem; }
+    .rsvp-table th {
+      font-size: .75rem;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      color: #8a8574;
+      font-weight: 500;
+      border-bottom: 1px solid #e6e2d6;
+    }
+    .rsvp-table td { color: #35332b; border-bottom: 1px solid #f1eee6; }
+    .rsvp-table tr:last-child td { border-bottom: 0; }
+    .rsvp-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+    @media (max-width: 576px) {
+      .rsvp-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+      .rsvp-stat { padding: .75rem; gap: .6rem; }
+      .rsvp-stat-icon { flex-basis: 34px; height: 34px; font-size: .9rem; }
+      .rsvp-stat-value { font-size: 1.3rem; }
+      .rsvp-stat-label { font-size: .68rem; }
+      .rsvp-card-title { padding: .75rem; }
+      .rsvp-table th, .rsvp-table td { padding: .5rem .6rem; }
+      .rsvp-table th { font-size: .65rem; letter-spacing: .02em; }
+      .rsvp-table td { font-size: .85rem; }
+    }
+    .rsvp-export-btn {
+      border: 1px solid #ad8a45;
+      color: #8a6b2f;
+      background: #fff;
+    }
+    .rsvp-export-btn:hover { background: #f6f1e4; color: #8a6b2f; }
+  </style>
+{% endblock %}
+
+{% block object-tools-items %}
+  <a href="{% url 'admin:sitecontent_rsvpsubmission_export' %}" class="btn btn-block rsvp-export-btn">
+    <i class="fas fa-file-excel"></i>&nbsp; Excel exportieren
+  </a>
+  {{ block.super }}
+{% endblock %}
+
+{% block content %}
+  {% with s=rsvp_stats %}
+  <div class="col-12 rsvp-dash">
+    <div class="rsvp-stats">
+      <div class="rsvp-stat">
+        <div class="rsvp-stat-icon"><i class="fas fa-envelope-open-text"></i></div>
+        <div><div class="rsvp-stat-value">{{ s.submissions }}</div><div class="rsvp-stat-label">Anmeldungen</div></div>
+      </div>
+      <div class="rsvp-stat">
+        <div class="rsvp-stat-icon"><i class="fas fa-users"></i></div>
+        <div><div class="rsvp-stat-value">{{ s.persons }}</div><div class="rsvp-stat-label">Personen gesamt</div></div>
+      </div>
+      <div class="rsvp-stat">
+        <div class="rsvp-stat-icon"><i class="fas fa-user"></i></div>
+        <div><div class="rsvp-stat-value">{{ s.adults }}</div><div class="rsvp-stat-label">Erwachsene</div></div>
+      </div>
+      <div class="rsvp-stat">
+        <div class="rsvp-stat-icon"><i class="fas fa-child"></i></div>
+        <div><div class="rsvp-stat-value">{{ s.children }}</div><div class="rsvp-stat-label">Kinder</div></div>
+      </div>
+    </div>
+
+    <div class="rsvp-card">
+      <h3 class="rsvp-card-title"><i class="fas fa-utensils"></i>Menüs</h3>
+      <div class="rsvp-table-wrap">
+      <table class="rsvp-table">
+        <thead>
+          <tr><th>Menü</th><th class="num">Erwachsene</th><th class="num">Kinder</th><th class="num">Gesamt</th></tr>
+        </thead>
+        <tbody>
+          {% for m in s.meals %}
+            <tr>
+              <td>{{ m.meal }}</td>
+              <td class="num">{{ m.adults }}</td>
+              <td class="num">{{ m.children }}</td>
+              <td class="num"><strong>{{ m.total }}</strong></td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="4" style="color:#8a8574;">Noch keine Anmeldungen.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </div>
+  {% endwith %}
+
+  {{ block.super }}
+{% endblock %}

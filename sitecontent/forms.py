@@ -1,3 +1,5 @@
+import json
+
 from django import forms
 
 MAX_GUESTS = 10
@@ -30,6 +32,34 @@ class RSVPForm(forms.Form):
     # die Option-Beschriftung beim Sprachwechsel aktualisieren kann.
     SELECT_EMPTY_DE = 'Bitte wählen'
     SELECT_EMPTY_IT = 'Selezionare'
+
+    # Anzeige-Übersetzungen der Menü-Optionen. Der gespeicherte Wert bleibt
+    # immer der deutsche (z.B. 'Fleisch'), nur die Beschriftung wird per
+    # nav.js beim Sprachwechsel ausgetauscht. Keine DB-Änderung nötig.
+    MEAL_LABELS = {
+        'de': {
+            'Fleisch': 'Fleisch',
+            'Vegetarisch': 'Vegetarisch',
+            'Fisch': 'Fisch',
+            'Kindermenü': 'Kindermenü',
+        },
+        'it': {
+            'Fleisch': 'Carne',
+            'Vegetarisch': 'Vegetariano',
+            'Fisch': 'Pesce',
+            'Kindermenü': 'Menù bambini',
+        },
+    }
+
+    @classmethod
+    def _meal_select_attrs(cls, css_class):
+        return {
+            'class': css_class,
+            'data-empty-de': cls.SELECT_EMPTY_DE,
+            'data-empty-it': cls.SELECT_EMPTY_IT,
+            'data-options-de': json.dumps(cls.MEAL_LABELS['de'], ensure_ascii=False),
+            'data-options-it': json.dumps(cls.MEAL_LABELS['it'], ensure_ascii=False),
+        }
 
     name = forms.CharField(
         label='Anmeldende Person',
@@ -106,11 +136,7 @@ class RSVPForm(forms.Form):
                 label='Menüwahl',
                 choices=self.MEAL_CHOICES,
                 required=False,
-                widget=forms.Select(attrs={
-                    'class': 'guest-field',
-                    'data-empty-de': self.SELECT_EMPTY_DE,
-                    'data-empty-it': self.SELECT_EMPTY_IT,
-                }),
+                widget=forms.Select(attrs=self._meal_select_attrs('guest-field')),
             )
             self.fields[f'guest_allergies_{i}'] = forms.CharField(
                 label='Allergien / Unverträglichkeiten',
@@ -158,11 +184,7 @@ class RSVPForm(forms.Form):
                 label='Menü für Kinder',
                 choices=self.CHILD_MEAL_CHOICES,
                 required=False,
-                widget=forms.Select(attrs={
-                    'class': 'child-field',
-                    'data-empty-de': self.SELECT_EMPTY_DE,
-                    'data-empty-it': self.SELECT_EMPTY_IT,
-                }),
+                widget=forms.Select(attrs=self._meal_select_attrs('child-field')),
             )
             self.fields[f'child_allergies_{i}'] = forms.CharField(
                 label='Allergien / Unverträglichkeiten',

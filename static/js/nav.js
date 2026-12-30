@@ -39,6 +39,16 @@ function setLanguage(lang) {
     if (emptyOption) emptyOption.textContent = sel.getAttribute('data-empty-' + lang);
   });
 
+  // 3c. Options-Beschriftungen übersetzen (z.B. Menüwahl). Der value der
+  //     Option bleibt unverändert, es ändert sich nur der angezeigte Text.
+  document.querySelectorAll('select[data-options-' + lang + ']').forEach(sel => {
+    let labels;
+    try { labels = JSON.parse(sel.getAttribute('data-options-' + lang)); } catch (e) { return; }
+    sel.querySelectorAll('option').forEach(opt => {
+      if (opt.value && labels[opt.value]) opt.textContent = labels[opt.value];
+    });
+  });
+
   // 4. In localStorage speichern
   localStorage.setItem('wedding-lang', lang);
 }
